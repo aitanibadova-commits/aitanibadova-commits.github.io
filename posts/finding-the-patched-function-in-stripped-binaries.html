@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Finding the patched function in two stripped binaries · Maga</title>
+<meta name="description" content="When a vendor ships a security fix without details, diffing the old and new binary shows where the fix is. This post covers how cfgdiff matches functions with no symbols at all, and how it was tuned against ground truth to 99.85% precision.">
+<meta property="og:title" content="Finding the patched function in two stripped binaries · Maga">
+<meta property="og:description" content="When a vendor ships a security fix without details, diffing the old and new binary shows where the fix is. This post covers how cfgdiff matches functions with no symbols at all, and how it was tuned against ground truth to 99.85% precision.">
+<meta property="og:url" content="https://aitanibadova-commits.github.io/posts/finding-the-patched-function-in-stripped-binaries.html">
+<link rel="canonical" href="https://aitanibadova-commits.github.io/posts/finding-the-patched-function-in-stripped-binaries.html">
+<link rel="alternate" type="application/atom+xml" title="Maga · reverse engineering notes" href="/feed.xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/pygments.css">
+</head>
+<body>
+<header><a class="brand" href="/">Maga</a>
+<nav><a href="/">Writing</a><a href="https://github.com/aitanibadova-commits">GitHub</a><a href="https://t.me/cyber0_0M">Telegram</a><a href="/feed.xml">Feed</a></nav></header>
+<main>
+<article><h1>Finding the patched function in two stripped binaries</h1><div class="meta">10 December 2026 · 5 min read<br><span class="tag">reverse engineering</span><span class="tag">binary diffing</span><span class="tag">patch analysis</span><span class="tag">C++</span></div><p>A vendor publishes version 1.1 with "security improvements" and nothing else. You have the old
+and the new binary, both stripped. Somewhere in a few thousand functions is the fix, and the fix
+shows what the vulnerability was.</p>
+<p>That is the job of a binary differ. BinDiff and Diaphora do it well inside IDA or Ghidra.
+<a href="https://github.com/aitanibadova-commits/cfgdiff">cfgdiff</a> is my standalone take: one command, no
+disassembler database, built on my own <a href="https://github.com/aitanibadova-commits/x64dis">x64dis</a>
+for decoding and CFG recovery.</p>
+<h2 id="why-byte-comparison-fails">Why byte comparison fails</h2>
+<p>Change one line in one function and recompile, and most of the binary's bytes still change:</p>
+<ul>
+<li>functions after the edit move to new addresses;</li>
+<li>every <code>call</code> and RIP-relative <code>lea</code> into them gets a new displacement;</li>
+<li>the compiler may allocate registers differently.</li>
+</ul>
+<p>A byte diff reports almost everything as changed. Matching has to work on features that do not
+depend on where the linker put things.</p>
+<h2 id="features-that-survive-recompilation">Features that survive recompilation</h2>
+<p>For every function, cfgdiff computes:</p>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Idea</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Exact hash</strong></td>
+<td>The instruction text with every address replaced by <em>what it points to</em>: a block number inside the function, a callee or import name, or a string literal. Identical code hashes identically anywhere in the file.</td>
+</tr>
+<tr>
+<td><strong>Shape hash</strong></td>
+<td>The same, but registers reduced to their size and immediates dropped, so a different register allocation still matches</td>
+</tr>
+<tr>
+<td><strong>MD index</strong></td>
+<td>A graph signature (Dullien &amp; Rolles): each CFG edge contributes 1/√(BFS level + weighted degrees of its ends). Similar graphs get close values.</td>
+</tr>
+<tr>
+<td><strong>Prime signature</strong></td>
+<td>The product of one prime per mnemonic, the same for reordered code</td>
+</tr>
+<tr>
+<td><strong>References</strong></td>
+<td>String literals, called imports, distinctive constants</td>
+</tr>
+<tr>
+<td><strong>Mnemonic 3-grams</strong></td>
+<td>Weighted Jaccard similarity over instruction sequences</td>
+</tr>
+<tr>
+<td><strong>Call graph</strong></td>
+<td>Callers and callees inside the program</td>
+</tr>
+</tbody>
+</table>
+<h2 id="matching-as-a-cascade">Matching as a cascade</h2>
+<p>The order of evidence matters more than any single feature. cfgdiff matches in rounds, from the
+most to the least reliable. <strong>Each round only accepts pairs that are unambiguous at that point:</strong></p>
+<ol>
+<li>Symbol names, if present (skipped with <code>--no-names</code>).</li>
+<li>Identical code: the exact hash is unique on both sides.</li>
+<li>Identical shape and MD index.</li>
+<li>Unique sets of string references, then prime signature with CFG size, then imports and
+   constants.</li>
+<li>Call-graph propagation: the callers and callees of matched pairs are compared <em>with each other
+   only</em>.</li>
+<li>Global similarity for whatever is left.</li>
+</ol>
+<p>Uniqueness is the key rule. If two functions in the new binary have the same hash (small getters
+often do), the hash says nothing and the pair waits for a later round, where its neighbours may
+separate them.</p>
+<h2 id="measuring-instead-of-guessing">Measuring instead of guessing</h2>
+<p>Tuning thresholds without ground truth gives you thresholds that look good on the examples you
+happened to try. So the benchmark uses a real project:</p>
+<ol>
+<li>Build two official Lua releases with GCC at <code>-O2</code>.</li>
+<li>Keep an unstripped copy of each, and strip the other.</li>
+<li>Diff the stripped pair with <code>--no-names</code>.</li>
+<li>Score every reported pair against the symbols of the unstripped builds. Stripping does not
+   move code, so the addresses line up exactly.</li>
+</ol>
+<p><a href="https://github.com/aitanibadova-commits/cfgdiff/blob/main/tools/eval_lua.sh"><code>tools/eval_lua.sh</code></a>
+does all of this, and CI fails if 5.4.6 → 5.4.7 drops below 99% precision or 98% recall.</p>
+<p>The first version did noticeably worse than that. The errors fell into patterns, and each pattern
+became a rule.</p>
+<p><strong>Look-alike functions.</strong> Lua has several small string-building functions with nearly the same
+code. Similarity alone paired them with each other's counterparts. The fix was a <strong>call-graph
+consistency</strong> term: how many of the two functions' already-matched neighbours map to each other.
+A wrong pair has neighbours that disagree.</p>
+<p><strong>Local best is not global best.</strong> During propagation, a callee's best candidate among the
+neighbours can be a mediocre match overall. cfgdiff now also requires the pair to be the <strong>global
+best among free functions of similar size</strong>, and its raw feature similarity alone has to clear a
+floor (0.38). The second check stops a pair from being accepted on graph evidence alone.</p>
+<p><strong>GCC clones.</strong> <code>-O2</code> produces <code>parse_header.isra.0</code> and <code>foo.part.0</code>, and the clone may exist in
+one build but not the other. When names are available, the base name without the suffix is a
+match key. When scoring, clones count as the same function.</p>
+<p><strong>PLT stubs.</strong> These tiny trampolines look alike and are not interesting. They are excluded from
+matching, and calls through them are named by their import instead.</p>
+<p>The results after tuning:</p>
+<table>
+<thead>
+<tr>
+<th>Old → new (stripped)</th>
+<th style="text-align: right;">Precision</th>
+<th style="text-align: right;">Recall</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Lua 5.4.6 → 5.4.7</td>
+<td style="text-align: right;"><strong>99.85%</strong></td>
+<td style="text-align: right;"><strong>99.41%</strong></td>
+</tr>
+<tr>
+<td>Lua 5.4.6 → 5.4.7, Windows PE built with MinGW</td>
+<td style="text-align: right;">99.63%</td>
+<td style="text-align: right;">99.75%</td>
+</tr>
+<tr>
+<td>Lua 5.4.4 → 5.4.6</td>
+<td style="text-align: right;">99.70%</td>
+<td style="text-align: right;">99.12%</td>
+</tr>
+<tr>
+<td>Lua 5.4.0 → 5.4.6, two years of changes</td>
+<td style="text-align: right;">98.25%</td>
+<td style="text-align: right;">93.89%</td>
+</tr>
+<tr>
+<td>Same source, <code>-O2</code> → <code>-O3</code></td>
+<td style="text-align: right;">96.50%</td>
+<td style="text-align: right;">80.91%</td>
+</tr>
+</tbody>
+</table>
+<p>The single "error" in the first row is real. That release renamed <code>luaD_tryfuncTM</code> to <code>tryfuncTM</code>,
+and cfgdiff matched the renamed function. Changing the optimization level is the hard case:
+inlining changes which functions exist at all. cfgdiff then reports fewer pairs instead of
+guessing, which is why precision holds and recall drops.</p>
+<h2 id="the-payoff-reading-the-fix">The payoff: reading the fix</h2>
+<p>The repository includes a toy server whose v1 copies an HTTP header into a 32-byte buffer without
+a length check. In v2 that is fixed, a timeout constant changes, and one function is replaced by
+another. Both builds are stripped. cfgdiff output:</p>
+<div class="highlight"><pre><span></span><code>matched 7 functions: 5 identical, 2 changed; 1 only in primary, 1 only in secondary
+
+  sim    conf  primary          secondary        matched by
+  0.540  0.90  0x1500 sub_1500  0x1420 sub_1420  string references
+  0.695  0.77  0x1160 sub_1160  0x1140 sub_1140  call graph (callers)
+
+--- sub_1500
++++ sub_1420
+      call strcspn@plt
+      mov r12, rax
++     mov eax, 0xffffffff
++     cmp r12, 0x1f
++     jbe block4
+</code></pre></div>
+
+<p>The changed function was paired through the <code>"Connection: keep-alive"</code> string it references. The
+diff shows the new check: a length above 31 makes the function return -1. That is the
+vulnerability, found without symbols or source, in about a second.</p>
+<p>The instruction diff is an LCS over normalized instruction text, laid out in BFS block order.
+Code that only moved between blocks does not show up as changed, so the three added lines stand
+out instead of drowning in address noise.</p>
+<h2 id="takeaways">Takeaways</h2>
+<ul>
+<li><strong>Ground truth first.</strong> A benchmark that scores every decision turned tuning from opinion into
+  engineering. Every rule above came from a specific class of errors it showed.</li>
+<li><strong>Prefer "no answer" to a wrong answer.</strong> An analyst can investigate an unmatched function. A
+  confident wrong match is worse: it hides the real change.</li>
+<li><strong>The same idea works across formats.</strong> Once x64dis could load PE files, the Windows benchmark
+  needed no changes to the matcher.</li>
+</ul></article>
+</main>
+<footer>Written by Maga. Code from the posts lives in the linked repositories, under the MIT license.
+Questions or work: <a href="https://t.me/cyber0_0M">Telegram @cyber0_0M</a> · <a href="mailto:aitanibadova@gmail.com">aitanibadova@gmail.com</a></footer>
+</body>
+</html>

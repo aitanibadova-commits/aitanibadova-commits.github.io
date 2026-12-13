@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Maga · reverse engineering notes</title>
+  <link href="https://aitanibadova-commits.github.io/"/>
+  <link rel="self" href="https://aitanibadova-commits.github.io/feed.xml"/>
+  <id>https://aitanibadova-commits.github.io/</id>
+  <updated>2026-12-13T00:00:00Z</updated>
+  <author><name>Maga</name></author>
+  <entry>
+    <title>Emulating Windows without Windows: TEB, PEB and fake DLLs in x64emu</title>
+    <link href="https://aitanibadova-commits.github.io/posts/emulating-windows-without-windows.html"/>
+    <id>https://aitanibadova-commits.github.io/posts/emulating-windows-without-windows.html</id>
+    <updated>2026-12-13T00:00:00Z</updated>
+    <summary>To watch a Windows executable or shellcode do its thing on Linux, the emulator has to build the process the code expects to find in memory. Here is what that takes, and the bugs that showed up on the way.</summary>
+  </entry>
+  <entry>
+    <title>Finding the patched function in two stripped binaries</title>
+    <link href="https://aitanibadova-commits.github.io/posts/finding-the-patched-function-in-stripped-binaries.html"/>
+    <id>https://aitanibadova-commits.github.io/posts/finding-the-patched-function-in-stripped-binaries.html</id>
+    <updated>2026-12-10T00:00:00Z</updated>
+    <summary>When a vendor ships a security fix without details, diffing the old and new binary shows where the fix is. This post covers how cfgdiff matches functions with no symbols at all, and how it was tuned against ground truth to 99.85% precision.</summary>
+  </entry>
+  <entry>
+    <title>Testing a disassembler against objdump, 8.6 million instructions at a time</title>
+    <link href="https://aitanibadova-commits.github.io/posts/testing-a-disassembler-against-objdump.html"/>
+    <id>https://aitanibadova-commits.github.io/posts/testing-a-disassembler-against-objdump.html</id>
+    <updated>2026-12-08T00:00:00Z</updated>
+    <summary>How x64dis reached 99.995% agreement with GNU objdump. Differential testing found the bugs that unit tests missed, and the hard parts of x86-64 are not the ones you expect.</summary>
+  </entry>
+</feed>

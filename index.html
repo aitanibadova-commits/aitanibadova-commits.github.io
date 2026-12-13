@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Maga · reverse engineering notes</title>
+<meta name="description" content="Notes on reverse engineering, malware analysis and the tools I build for them.">
+<meta property="og:title" content="Maga · reverse engineering notes">
+<meta property="og:description" content="Notes on reverse engineering, malware analysis and the tools I build for them.">
+<meta property="og:url" content="https://aitanibadova-commits.github.io/">
+<link rel="canonical" href="https://aitanibadova-commits.github.io/">
+<link rel="alternate" type="application/atom+xml" title="Maga · reverse engineering notes" href="/feed.xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/pygments.css">
+</head>
+<body>
+<header><a class="brand" href="/">Maga</a>
+<nav><a href="/">Writing</a><a href="https://github.com/aitanibadova-commits">GitHub</a><a href="https://t.me/cyber0_0M">Telegram</a><a href="/feed.xml">Feed</a></nav></header>
+<main>
+<h1>Reverse engineering notes</h1><p class="intro">I build tools for reverse engineering and malware analysis in C++ and Python, and write here about how they work and what they taught me.</p><div class="projects"><a href="https://github.com/aitanibadova-commits/x64dis">x64dis<span>x86-64 disassembler and CFG builder, 99.995% agreement with objdump</span></a><a href="https://github.com/aitanibadova-commits/x64emu">x64emu<span>emulator for untrusted Linux and Windows code</span></a><a href="https://github.com/aitanibadova-commits/cfgdiff">cfgdiff<span>binary diffing for stripped executables</span></a><a href="https://github.com/aitanibadova-commits/filescope">filescope<span>static analysis of suspicious files and documents</span></a><a href="https://github.com/aitanibadova-commits/triage-lab">triage-lab<span>one report from all of the above, as a CLI and a web service</span></a><a href="https://github.com/aitanibadova-commits/detection-rules">detection-rules<span>YARA and Sigma rules with tests</span></a></div><h2>Writing</h2><ul class="post-list"><li><a class="title" href="/posts/emulating-windows-without-windows.html">Emulating Windows without Windows: TEB, PEB and fake DLLs in x64emu</a><div class="meta" style="margin:4px 0 0">13 December 2026</div><p>To watch a Windows executable or shellcode do its thing on Linux, the emulator has to build the process the code expects to find in memory. Here is what that takes, and the bugs that showed up on the way.</p></li><li><a class="title" href="/posts/finding-the-patched-function-in-stripped-binaries.html">Finding the patched function in two stripped binaries</a><div class="meta" style="margin:4px 0 0">10 December 2026</div><p>When a vendor ships a security fix without details, diffing the old and new binary shows where the fix is. This post covers how cfgdiff matches functions with no symbols at all, and how it was tuned against ground truth to 99.85% precision.</p></li><li><a class="title" href="/posts/testing-a-disassembler-against-objdump.html">Testing a disassembler against objdump, 8.6 million instructions at a time</a><div class="meta" style="margin:4px 0 0">08 December 2026</div><p>How x64dis reached 99.995% agreement with GNU objdump. Differential testing found the bugs that unit tests missed, and the hard parts of x86-64 are not the ones you expect.</p></li></ul>
+</main>
+<footer>Written by Maga. Code from the posts lives in the linked repositories, under the MIT license.
+Questions or work: <a href="https://t.me/cyber0_0M">Telegram @cyber0_0M</a> · <a href="mailto:aitanibadova@gmail.com">aitanibadova@gmail.com</a></footer>
+</body>
+</html>

@@ -1,0 +1,21 @@
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--text:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--accent2:#bc8cff}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.7 system-ui,-apple-system,"Segoe UI",sans-serif}
+main,header,footer{max-width:760px;margin:0 auto;padding:0 22px}
+header{padding-top:34px;padding-bottom:6px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+header a.brand{font-weight:700;color:var(--text);font-size:18px}header nav a{margin-left:18px;color:var(--muted);font-size:15px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+h1{font-size:34px;line-height:1.2;margin:30px 0 8px}h2{font-size:23px;margin:38px 0 10px}h3{font-size:19px}
+.meta{color:var(--muted);font-size:14px;margin-bottom:26px}.tag{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:0 9px;margin:0 4px 4px 0;font-size:12.5px;color:var(--muted)}
+code{font:14.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto}
+pre code{background:none;border:0;padding:0;font-size:13.5px}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;display:block;overflow-x:auto}
+th,td{border-bottom:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}th{color:var(--muted);font-weight:600}
+blockquote{border-left:3px solid var(--accent2);margin:0;padding:2px 16px;color:var(--muted)}
+.post-list{list-style:none;padding:0}.post-list li{padding:18px 0;border-bottom:1px solid var(--line)}
+.post-list a.title{font-size:21px;font-weight:650;color:var(--text)}.post-list p{margin:6px 0 0;color:var(--muted)}
+.intro{color:var(--muted);font-size:18px}.projects{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:14px 0}
+.projects a{display:block;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 13px;color:var(--text)}
+.projects a span{display:block;color:var(--muted);font-size:13.5px;line-height:1.4}
+footer{color:var(--muted);font-size:14px;padding-top:30px;padding-bottom:40px;border-top:1px solid var(--line);margin-top:50px}

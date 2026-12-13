@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Testing a disassembler against objdump, 8.6 million instructions at a time · Maga</title>
+<meta name="description" content="How x64dis reached 99.995% agreement with GNU objdump. Differential testing found the bugs that unit tests missed, and the hard parts of x86-64 are not the ones you expect.">
+<meta property="og:title" content="Testing a disassembler against objdump, 8.6 million instructions at a time · Maga">
+<meta property="og:description" content="How x64dis reached 99.995% agreement with GNU objdump. Differential testing found the bugs that unit tests missed, and the hard parts of x86-64 are not the ones you expect.">
+<meta property="og:url" content="https://aitanibadova-commits.github.io/posts/testing-a-disassembler-against-objdump.html">
+<link rel="canonical" href="https://aitanibadova-commits.github.io/posts/testing-a-disassembler-against-objdump.html">
+<link rel="alternate" type="application/atom+xml" title="Maga · reverse engineering notes" href="/feed.xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/pygments.css">
+</head>
+<body>
+<header><a class="brand" href="/">Maga</a>
+<nav><a href="/">Writing</a><a href="https://github.com/aitanibadova-commits">GitHub</a><a href="https://t.me/cyber0_0M">Telegram</a><a href="/feed.xml">Feed</a></nav></header>
+<main>
+<article><h1>Testing a disassembler against objdump, 8.6 million instructions at a time</h1><div class="meta">08 December 2026 · 4 min read<br><span class="tag">x86-64</span><span class="tag">reverse engineering</span><span class="tag">testing</span><span class="tag">C++</span></div><p><a href="https://github.com/aitanibadova-commits/x64dis">x64dis</a> is an x86-64 disassembler and control-flow graph
+builder that I wrote from scratch in C++20. It handles legacy, SSE, VEX, EVEX (AVX-512) and AMD XOP
+encodings. The question with any disassembler is simple: <em>how do you know it is right?</em> The x86
+manuals run to thousands of pages, and every hand-written test only covers the cases you already
+thought of.</p>
+<p>My answer was to stop writing expected outputs by hand and compare against a reference instead.</p>
+<h2 id="the-differential-test">The differential test</h2>
+<p>GNU objdump has decoded x86 for decades and is used by everyone. It is not perfect, but where
+x64dis and objdump disagree, one of them is wrong, and usually it is the new one.</p>
+<p><a href="https://github.com/aitanibadova-commits/x64dis/blob/main/tools/compare_objdump.py"><code>tools/compare_objdump.py</code></a>
+works like this:</p>
+<ol>
+<li>Run <code>objdump -d -M intel -w</code> on the <code>.text</code> section and parse every line into an address, the
+   raw bytes and the instruction text. Lines objdump itself marks <code>(bad)</code> are skipped.</li>
+<li>Feed the same addresses and bytes to x64dis in batch mode (one process reading a pipe).</li>
+<li>Compare three things separately: <strong>length</strong>, <strong>mnemonic</strong> and <strong>full operand text</strong>, after
+   normalizing spellings that differ but mean the same thing. For example, objdump prints
+   negative displacements as 64-bit unsigned values, writes broadcasts as <code>dword bcst [m]</code> rather
+   than <code>dword ptr [m]{1to16}</code>, and spells out the implicit operands of string instructions.</li>
+</ol>
+<p>Splitting the comparison is what makes it useful. A wrong <strong>length</strong> is a decoder bug that breaks
+everything after it. A wrong <strong>mnemonic</strong> is a table bug. A wrong <strong>operand</strong> is usually a
+formatting problem. Each kind of failure points to a different file.</p>
+<p>The corpus was picked to be hostile:</p>
+<table>
+<thead>
+<tr>
+<th>Binary</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bash</code>, <code>ls</code>, <code>python3</code>, <code>libc</code></td>
+<td>ordinary compiler output, lots of it</td>
+</tr>
+<tr>
+<td><code>libstdc++</code></td>
+<td>C++ idioms, exception tables</td>
+</tr>
+<tr>
+<td><code>libcrypto</code></td>
+<td>AES-NI, SHA extensions, PCLMULQDQ and AMD XOP in hand-written assembly</td>
+</tr>
+<tr>
+<td><code>libavcodec</code>, <code>libx265</code>, <code>libdav1d</code></td>
+<td>dense hand-written AVX2 and AVX-512</td>
+</tr>
+</tbody>
+</table>
+<p>In total that is <strong>8,616,650 instructions</strong>. The final numbers:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">Length</th>
+<th style="text-align: right;">Mnemonic</th>
+<th style="text-align: right;">Full text</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">99.9994%</td>
+<td style="text-align: right;">99.9993%</td>
+<td style="text-align: right;">99.995%</td>
+</tr>
+</tbody>
+</table>
+<p>The remaining ~50 differences are data tables sitting inside <code>.text</code>, which objdump decodes as
+APX/REX2 or invalid encodings. Neither tool is "right" about bytes that were never meant to run.</p>
+<h2 id="what-the-test-found">What the test found</h2>
+<p>The first runs were humbling. Some of the bugs were ones I would never have written a unit test
+for, because I did not know the rule existed.</p>
+<p><strong>Mandatory prefixes are not prefixes.</strong> <code>66</code>, <code>F3</code> and <code>F2</code> in front of an <code>0F</code> opcode often
+select a <em>different instruction</em> instead of changing operand size or adding <code>rep</code>:</p>
+<div class="highlight"><pre><span></span><code>0f 10 /r      movups
+66 0f 10 /r   movupd
+f3 0f 10 /r   movss
+f2 0f 10 /r   movsd
+f3 0f b8 /r   popcnt     (not "rep jmpe")
+f3 0f bc /r   tzcnt      (not "rep bsf")
+</code></pre></div>
+
+<p>Each of those prefixes has to be consumed by the opcode lookup and not printed.</p>
+<p><strong>EVEX compressed displacement.</strong> In AVX-512 an 8-bit displacement is scaled by the access size
+(<code>disp8*N</code>). N depends on the vector length, on whether the instruction broadcasts a single
+element (<code>{1to16}</code>), and on the operand shape: full vector, half, quarter, scalar or tuple. My first
+version used the vector length only, which was correct for most instructions and wrong for the
+interesting ones. The fix was to declare the tuple type of every entry in the VEX/EVEX table
+instead of trying to work it out.</p>
+<p><strong>Rounding hides in the vector-length bits.</strong> With <code>EVEX.b=1</code> and a register operand, the <code>L'L</code>
+bits are the rounding mode (<code>{rn-sae}</code>, <code>{rz-sae}</code>), not the vector length. One sentence in the
+manual, thousands of wrong lines in <code>libdav1d</code>.</p>
+<p><strong><code>r12</code> and <code>r13</code> are special in addressing.</strong> <code>rm=100</code> means a SIB byte follows, so <code>[r12]</code>
+needs a SIB byte. <code>mod=00 rm=101</code> means RIP-relative, so <code>[r13]</code> needs an explicit zero
+displacement. Both only show up when REX.B is set, so the low register numbers look fine in tests.</p>
+<p><strong>Predicates live in the mnemonic.</strong> objdump prints <code>vcmpneq_oqpd</code> and <code>pclmulhqlqdq</code>, folding
+the immediate into the name. That is cosmetic, but matching it made the full-text column useful
+instead of noisy.</p>
+<h2 id="robustness-not-only-accuracy">Robustness, not only accuracy</h2>
+<p>A disassembler for reverse engineering reads hostile input by definition, so two more tests run
+in CI under AddressSanitizer and UBSan:</p>
+<ul>
+<li><strong>Every truncation:</strong> for long instructions, the decoder is given each prefix of the bytes in an
+  exact-size heap buffer. Reading one byte too far is caught by ASan immediately.</li>
+<li><strong>Random bytes:</strong> 200,000 random strings must decode to <code>1 ≤ length ≤ input</code> without crashing.</li>
+</ul>
+<p>Neither test checks <em>what</em> is decoded. They check that nothing breaks while decoding it.</p>
+<h2 id="what-i-would-do-the-same-way-again">What I would do the same way again</h2>
+<ul>
+<li><strong>Compare against a reference as early as possible.</strong> I wrote the comparison script before the
+  EVEX decoder, and every new encoding family started at 0% agreement and climbed. That is a much
+  better feedback loop than reading the manual and hoping.</li>
+<li><strong>Make the table declarative.</strong> About 500 VEX/EVEX entries live in one table with map, prefix,
+  <code>W</code>, ModRM constraints, operand shapes and element size. When objdump disagreed, the fix was
+  almost always one table row, not new code.</li>
+<li><strong>Measure, then claim.</strong> The README states the numbers and the corpus, and the script reproduces
+  them. "Supports AVX-512" means little; "99.995% agreement with objdump on 8.6M instructions
+  including libdav1d" can be checked.</li>
+</ul>
+<p>x64dis is now the decoder under <a href="https://github.com/aitanibadova-commits/x64emu">x64emu</a> (an
+emulator for untrusted code) and <a href="https://github.com/aitanibadova-commits/cfgdiff">cfgdiff</a> (binary
+diffing). Those projects found a few more edge cases, which is the other benefit of using your own
+tools.</p></article>
+</main>
+<footer>Written by Maga. Code from the posts lives in the linked repositories, under the MIT license.
+Questions or work: <a href="https://t.me/cyber0_0M">Telegram @cyber0_0M</a> · <a href="mailto:aitanibadova@gmail.com">aitanibadova@gmail.com</a></footer>
+</body>
+</html>

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emulating Windows without Windows: TEB, PEB and fake DLLs in x64emu · Maga</title>
+<meta name="description" content="To watch a Windows executable or shellcode do its thing on Linux, the emulator has to build the process the code expects to find in memory. Here is what that takes, and the bugs that showed up on the way.">
+<meta property="og:title" content="Emulating Windows without Windows: TEB, PEB and fake DLLs in x64emu · Maga">
+<meta property="og:description" content="To watch a Windows executable or shellcode do its thing on Linux, the emulator has to build the process the code expects to find in memory. Here is what that takes, and the bugs that showed up on the way.">
+<meta property="og:url" content="https://aitanibadova-commits.github.io/posts/emulating-windows-without-windows.html">
+<link rel="canonical" href="https://aitanibadova-commits.github.io/posts/emulating-windows-without-windows.html">
+<link rel="alternate" type="application/atom+xml" title="Maga · reverse engineering notes" href="/feed.xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/pygments.css">
+</head>
+<body>
+<header><a class="brand" href="/">Maga</a>
+<nav><a href="/">Writing</a><a href="https://github.com/aitanibadova-commits">GitHub</a><a href="https://t.me/cyber0_0M">Telegram</a><a href="/feed.xml">Feed</a></nav></header>
+<main>
+<article><h1>Emulating Windows without Windows: TEB, PEB and fake DLLs in x64emu</h1><div class="meta">13 December 2026 · 6 min read<br><span class="tag">Windows internals</span><span class="tag">emulation</span><span class="tag">malware analysis</span><span class="tag">C++</span></div><p><a href="https://github.com/aitanibadova-commits/x64emu">x64emu</a> interprets x86-64 code instruction by
+instruction, so untrusted code can be watched without ever running on the CPU. On Linux targets
+that is mostly a CPU model plus a system call table. Windows code is different: it almost never
+makes a system call directly. It calls into DLLs, and it expects a whole process around it:</p>
+<ul>
+<li>a <strong>TEB</strong> at <code>gs:0</code>;</li>
+<li>a <strong>PEB</strong> with a list of loaded modules;</li>
+<li>DLLs with valid PE headers and export tables, because shellcode parses them by hand.</li>
+</ul>
+<p>This post walks through how x64emu builds that environment on Linux, with no Windows binaries
+involved.</p>
+<h2 id="what-windows-code-expects-to-find">What Windows code expects to find</h2>
+<p>Take classic position-independent shellcode. It has no imports, so it finds <code>WinExec</code> itself:</p>
+<div class="highlight"><pre><span></span><code><span class="nf">mov</span><span class="w"> </span><span class="no">rax</span><span class="p">,</span><span class="w"> </span><span class="no">gs</span><span class="p">:[</span><span class="mi">0x60</span><span class="p">]</span><span class="w">        </span><span class="c1">; TEB.ProcessEnvironmentBlock</span>
+<span class="nf">mov</span><span class="w"> </span><span class="no">rax</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">rax</span><span class="w"> </span><span class="err">+</span><span class="w"> </span><span class="mi">0x18</span><span class="p">]</span><span class="w">     </span><span class="c1">; PEB.Ldr</span>
+<span class="nf">mov</span><span class="w"> </span><span class="no">rax</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">rax</span><span class="w"> </span><span class="err">+</span><span class="w"> </span><span class="mi">0x20</span><span class="p">]</span><span class="w">     </span><span class="c1">; InMemoryOrderModuleList.Flink -&gt; the .exe</span>
+<span class="nf">mov</span><span class="w"> </span><span class="no">rax</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">rax</span><span class="p">]</span><span class="w">            </span><span class="c1">; -&gt; ntdll.dll</span>
+<span class="nf">mov</span><span class="w"> </span><span class="no">rax</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">rax</span><span class="p">]</span><span class="w">            </span><span class="c1">; -&gt; kernel32.dll</span>
+<span class="nf">mov</span><span class="w"> </span><span class="no">rbx</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">rax</span><span class="w"> </span><span class="err">+</span><span class="w"> </span><span class="mi">0x20</span><span class="p">]</span><span class="w">     </span><span class="c1">; DllBase</span>
+<span class="c1">; ...then e_lfanew, the export directory at +0x88,</span>
+<span class="c1">;    AddressOfNames, AddressOfNameOrdinals, AddressOfFunctions</span>
+</code></pre></div>
+
+<p>Every load in that sequence has to land on a real structure with the right layout, and the module
+order has to be right: executable, <code>ntdll</code>, <code>kernel32</code>. Getting one offset wrong means the code
+walks into garbage, and the report says "fault" instead of "tried to run calc.exe".</p>
+<p>So the loader builds, in emulated memory:</p>
+<table>
+<thead>
+<tr>
+<th>Structure</th>
+<th>Contents that code actually reads</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>TEB</strong></td>
+<td>stack base and limit, self pointer at <code>+0x30</code>, process and thread ids, TLS slots at <code>+0x58</code>, PEB pointer at <code>+0x60</code>, <code>LastError</code> at <code>+0x68</code></td>
+</tr>
+<tr>
+<td><strong>PEB</strong></td>
+<td><code>BeingDebugged = 0</code>, image base, <code>Ldr</code>, process parameters (image path and command line as <code>UNICODE_STRING</code>s), OS version 10.0.19045</td>
+</tr>
+<tr>
+<td><strong>PEB_LDR_DATA</strong></td>
+<td>three circular doubly-linked lists (load order, memory order, initialization order) through <code>LDR_DATA_TABLE_ENTRY</code> records with <code>DllBase</code>, <code>SizeOfImage</code>, <code>FullDllName</code>, <code>BaseDllName</code></td>
+</tr>
+<tr>
+<td><strong>KUSER_SHARED_DATA</strong></td>
+<td>the page at <code>0x7ffe0000</code>, which some code reads for the version or tick count</td>
+</tr>
+</tbody>
+</table>
+<p>The loader lists are rebuilt each time a DLL is "loaded", so <code>LoadLibraryA("ws2_32")</code> followed
+by a PEB walk finds the new module too.</p>
+<h2 id="fake-dlls-that-survive-inspection">Fake DLLs that survive inspection</h2>
+<p>The DLLs are fake but structurally real. Each one gets:</p>
+<ul>
+<li>a DOS header, <code>PE\0\0</code>, a PE32+ optional header with the image base and size;</li>
+<li>an <strong>export directory sorted by name</strong>, listing every function the emulator knows for that DLL,
+  with the ANSI and wide (<code>A</code>/<code>W</code>) variants;</li>
+<li>a 16-byte stub per export.</li>
+</ul>
+<p>The stubs are never executed. Each stub address has a <strong>hook</strong> in the emulator: when the
+instruction pointer reaches it, the emulator runs a C++ handler instead of the guest code. The
+handler reads arguments with the Win64 convention (<code>rcx</code>, <code>rdx</code>, <code>r8</code>, <code>r9</code>, then the stack
+above the 32-byte shadow space). It records the call, writes the results into guest memory, sets
+<code>rax</code>, and returns to the caller.</p>
+<p>Three ways of finding an API therefore all end up at the same hooked address:</p>
+<ol>
+<li><strong>The import table.</strong> The PE loader fills the IAT with stub addresses.</li>
+<li><strong><code>GetProcAddress</code>.</strong> The handler looks up or creates the stub.</li>
+<li><strong>Parsing the export table by hand.</strong> The table contains the same stub addresses.</li>
+</ol>
+<p>That is why the same report works for a normal program and for shellcode that hides its imports.</p>
+<h2 id="what-the-handlers-do">What the handlers do</h2>
+<p>About 250 functions are handled, in four groups:</p>
+<ul>
+<li><strong>Executed for real, inside the guest:</strong> heap and virtual memory, TLS, string conversion,
+  critical sections. The program has to keep running, so these must work.</li>
+<li><strong>Formatted on the host:</strong> <code>printf</code> and friends. The guest's format string is parsed, and each
+  conversion is rebuilt from validated characters before host <code>snprintf</code> sees it. A guest format
+  string never reaches the host's <code>printf</code> directly, and <code>%n</code> is ignored.</li>
+<li><strong>Recorded and refused:</strong> <code>CreateProcess</code>, <code>WinExec</code>, <code>URLDownloadToFileA</code>, <code>connect</code>,
+  <code>RegSetValueExA</code>, <code>CreateRemoteThread</code>, <code>CreateService</code>. Each one fails the way it would in a
+  sandbox without network access, so the code moves on to its next step and shows that too.</li>
+<li><strong>Flagged:</strong> <code>IsDebuggerPresent</code> (answers no), <code>NtQueryInformationProcess</code> with the debug-port
+  classes, <code>ThreadHideFromDebugger</code>, keyboard hooks, writes to autostart registry keys.</li>
+</ul>
+<p>A raw <code>syscall</code> instruction in Windows mode is also reported, as a <strong>direct system call</strong>.
+Malware uses this to step around user-mode API hooks, so its presence is worth a line in the
+report.</p>
+<h2 id="starting-a-real-executable">Starting a real executable</h2>
+<p>Shellcode just needs a stack and a jump. A compiled program needs its C runtime started first,
+and the MinGW CRT does a surprising amount before <code>main</code>:</p>
+<ol>
+<li><strong>TLS callbacks</strong> run before the entry point, with <code>(image base, DLL_PROCESS_ATTACH, NULL)</code>.</li>
+<li>The entry point calls <code>__getmainargs</code>, then <strong><code>_initterm</code></strong> with an array of constructor
+   function pointers.</li>
+<li><code>main</code> runs, and its return value becomes the exit status through <code>exit</code>.</li>
+</ol>
+<p>Steps 1 and 2 mean <em>host</em> code (a hook handler) has to call <em>guest</em> functions and get control
+back afterwards. x64emu does this with a callback chain:</p>
+<ul>
+<li>The handler pushes a return address that points at a private trampoline, plus shadow space, and
+  jumps to the first function.</li>
+<li>When that function returns, the trampoline hook starts the next function in the list.</li>
+<li>After the last one, control returns to whoever called <code>_initterm</code>.</li>
+</ul>
+<p>The same mechanism runs the TLS callbacks and then the entry point. The final return lands on an
+exit stub that ends the process with the value in <code>rax</code>.</p>
+<h2 id="bugs-worth-remembering">Bugs worth remembering</h2>
+<p><strong>The FILE objects were read-only.</strong> MinGW's <code>__iob_func</code> returns a pointer to the <code>stdin</code>,
+<code>stdout</code> and <code>stderr</code> structures, and the CRT <em>writes</em> to them during start-up. I had put them
+on the same page as the trampolines, which is mapped read-execute. The emulator correctly
+reported a write to non-writable memory, 539 instructions in. They now live on their own RW page.</p>
+<p><strong>The exit status was always 0.</strong> When the last callback in a chain finished, the chain restored
+a saved <code>rax</code>, which is right for <code>_initterm</code> (it returns <code>void</code>) and wrong for the entry point,
+whose return value <em>is</em> the exit status. A test with shellcode that computes its exit code from
+the PEB's <code>BeingDebugged</code> byte caught it.</p>
+<p><strong>x87 appeared where nothing should need it.</strong> MinGW's own <code>printf</code> implementation
+(<code>__mingw_printf</code>) formats floating point with the x87 FPU, which x64emu does not model. The CRT
+also runs <code>fninit</code> at start-up. I made the x87 control instructions no-ops, and built the test
+programs with <code>-D__USE_MINGW_ANSI_STDIO=0</code> so that <code>printf</code> resolves to the hooked <code>msvcrt</code>
+version. Code built with MSVC uses SSE for floating point and avoids the problem entirely.</p>
+<h2 id="does-it-hold-up">Does it hold up?</h2>
+<p>The test suite builds three samples with MinGW-w64 and runs them on every push:</p>
+<ul>
+<li>a hello world, which checks CRT start-up, <code>printf</code> with <code>%.3f</code>, <code>stderr</code> and exit code 7;</li>
+<li>a "behavior" program that writes a <code>Run</code> key, downloads from <code>example.com</code>, connects to
+  <code>127.0.0.1:4444</code>, runs code it wrote to RWX memory and resolves <code>WinExec</code> with
+  <code>GetProcAddress</code>;</li>
+<li>the PEB-walking shellcode above, assembled from source.</li>
+</ul>
+<p>A fuzz test also flips bytes in the PE headers 300 times and checks that the loader either rejects
+the file or the emulator stops cleanly. All of it runs under AddressSanitizer with GCC and Clang.</p>
+<p>The output for the behavior program reads like a sandbox report, without a sandbox:</p>
+<div class="highlight"><pre><span></span><code>behavior:
+  - generates code at runtime and executes it (1 layer): packed or encoded payload
+  - anti-debugging: IsDebuggerPresent returned FALSE
+  - persistence through an autostart registry key: "HKEY_CURRENT_USER\...\Run\x64emuTest" = "C:\Users\Public\x64emu-test.exe"
+  - network: URLDownloadToFileA "http://example.com/payload.bin" -&gt; "C:\Users\Public\payload.bin"  (download refused)
+  - network: connect socket=0x1008 127.0.0.1:4444  (refused)
+  - tries to execute: "calc.exe"  (not started)
+</code></pre></div>
+
+<h2 id="limits">Limits</h2>
+<p>This is an analysis aid, not Windows:</p>
+<ul>
+<li>There is no structured exception handling, so code that depends on SEH stops with a report.</li>
+<li>There is no real DLL code. An API outside the handled set returns 0, which can push the program
+  down an error path.</li>
+<li>Threads are recorded but not run.</li>
+</ul>
+<p>Within those limits, it answers the first questions of triage quickly and deterministically: what
+does this try to do, and what does it decode in memory? It also never needs a Windows machine.</p></article>
+</main>
+<footer>Written by Maga. Code from the posts lives in the linked repositories, under the MIT license.
+Questions or work: <a href="https://t.me/cyber0_0M">Telegram @cyber0_0M</a> · <a href="mailto:aitanibadova@gmail.com">aitanibadova@gmail.com</a></footer>
+</body>
+</html>
